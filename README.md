@@ -2,7 +2,6 @@
 
 Postman 式的 HTTP 调试面板，直接长在 DeepSeek Harness 的 Web GUI 里。侧边栏「发包台」进入，并且给 agent 一个共用同一条发送链路的 `http_request_desktop` 工具。
 
-[![npm](https://img.shields.io/npm/v/dsh-postman-desktop?label=npm)](https://www.npmjs.com/package/dsh-postman-desktop)
 [![release](https://img.shields.io/github/v/release/zhounian6688-like/dsh-postman-desktop)](https://github.com/zhounian6688-like/dsh-postman-desktop/releases)
 
 - 宿主：DeepSeek Harness（`dsh`）Web profile，`engines.dsh >= 0.2.1-rc.1`
@@ -22,10 +21,7 @@ Postman 式的 HTTP 调试面板，直接长在 DeepSeek Harness 的 Web GUI 里
 ## 安装
 
 ```sh
-# 已发 npm 时
-dsh plugin --profile web add dsh-postman-desktop
-
-# 或直接用 GitHub Release 的打包文件
+# 用 GitHub Release 的打包文件（本包未发 npm）
 dsh plugin --profile web add https://github.com/zhounian6688-like/dsh-postman-desktop/releases/latest/download/dsh-postman-desktop-1.1.0.tgz
 ```
 
@@ -112,10 +108,10 @@ node scripts/set-owner.mjs <github-owner> "Your Name" you@example.com
 ## 开发
 
 ```sh
-npm test        # 无需 dsh 运行时：假 ctx 注册工具与路由，断言同源校验拒绝跨站请求
+npm test        # 两个离线测试：路由/工具注册 + 源站钉 IP 的回归
 ```
 
-`test/smoke.mjs` 用 `DSH_HOME` 指向临时目录，不会碰真实数据。
+`test/smoke.mjs` 用 `DSH_HOME` 指向临时目录，不会碰真实数据。`test/probe-pin.mjs` 在本机起一个假 CDN：先复现「复用连接导致 `lookup` 不执行」这个 Node 行为，再驱动插件自己的 `/probe` 路由，确认指向死地址时判定为失败、指向活地址时判定成功。
 
 ## License
 
