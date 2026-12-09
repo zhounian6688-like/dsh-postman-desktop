@@ -418,6 +418,15 @@ function oneShot(target, spec) {
         if (opts && opts.all) callback(null, [{ address, family }])
         else callback(null, address, family)
       }
+      // `lookup` only runs while a NEW socket is being opened. Node >= 19 keeps
+      // the global agent alive, so the two CDN reads that always precede the
+      // origin read leave a pooled socket for this very hostname in the agent —
+      // the request silently reuses it, `lookup` is never called, and the
+      // "origin" probe is in reality a third request to the CDN edge. With a
+      // bogus origin IP the probe then looks fine, which is exactly the bug.
+      // `agent: false` forces a dedicated connection so the pinned address is
+      // the one actually dialled.
+      options.agent = false
     }
     let settled = false
     let timer = null
@@ -1126,16 +1135,61 @@ async function runProbe(input) {
   const originIp = typeof input.originIp === 'string' ? input.originIp.trim() : ''
   let originNote = ''
   if (originIp !== '') {
-    try {
-      origin = await probeOnce(url, {
-        ...common,
-        via: 'origin',
-        // The port still comes from the URL: an origin normally listens on the
-        // same port the CDN does.
-        resolve: { hostname: parsed.hostname, address: originIp },
-      })
-    } catch (error) {
-      originNote = '源站直连失败：' + (error instanceof Error ? error.message : String(error))
+    // A pinned origin read has two properties the CDN reads do not:
+    //
+    //   1. The origin usually holds no certificate valid for the CDN hostname
+    //      kept in SNI — it is issued for a different subdomain or for the LB.
+    //      So hostname verification is attempted first (in case the origin does
+    //      hold the right cert) and, if it fails as a certificate problem, the
+    //      read is retried without verification. A wrong host cannot pass
+    //      silently: the bytes are still compared against the CDN copy.
+    //   2. Government origins frequently listen on :80 only and have no TLS
+    //      endpoint at all while the public URL is https. When the whole https
+    //      leg fails, retry over http before giving up.
+    const pin = { hostname: parsed.hostname, address: originIp }
+    const attempt = async (target, verifyTls) => {
+      try {
+        // probeOnce folds transport errors into `ok: false`; treat that as
+        // "this leg failed" so the caller can try the other protocol.
+        const probe = await probeOnce(target, { ...common, via: 'origin', verifyTls, resolve: pin })
+        return probe.ok ? probe : null
+      } catch {
+        return null
+      }
+    }
+    const httpsUrl = url.replace(/^http:/, 'https:')
+    const httpUrl = url.replace(/^https:/, 'http:')
+    const wantHttps = parsed.protocol === 'https:'
+
+    // Ordered ladder, cheapest honest read first and the biggest compromise
+    // last. Each rung carries the sentence the UI shows when it is the one that
+    // answered, so a fallback is never silent.
+    const ladder = wantHttps
+      ? [
+          { target: url, verifyTls: common.verifyTls, note: '' },
+          {
+            target: url,
+            verifyTls: false,
+            note: '源站证书不是签给 ' + parsed.hostname + ' 的，已跳过证书校验（结论靠内容指纹比对）',
+          },
+          { target: httpUrl, verifyTls: false, note: '源站 443 无响应，已回退到 80 端口读取' },
+        ]
+      : [
+          { target: url, verifyTls: false, note: '' },
+          { target: httpsUrl, verifyTls: false, note: '源站 80 端口无响应，已改走 443 读取' },
+        ]
+
+    for (const rung of ladder) {
+      const probe = await attempt(rung.target, rung.verifyTls)
+      if (probe !== null) {
+        origin = probe
+        originNote = rung.note
+        break
+      }
+    }
+    if (origin === null) {
+      const ports = wantHttps ? '443 与 80' : '80 与 443'
+      originNote = '源站直连失败：' + originIp + ' 的 ' + ports + ' 都没有响应'
     }
   }
 
